@@ -11,6 +11,24 @@ A Chrome extension that provides quick access to AEM (Adobe Experience Manager) 
 - **Sites**: Opens the current page in the Sites console
 - **Properties**: Opens the properties dialog for the current page
 
+## Override URL/path field
+
+The popup has an optional text field below the status line. By default it's
+empty and the shortcuts act on the active tab, as described above. When it
+has a value:
+
+- **Full URL** (e.g. `https://author.example.com/content/mysite/en/page.html`):
+  shortcut buttons build the destination URL from it instead of the active
+  tab, and that URL is remembered for the rest of the browser session.
+- **Path** (e.g. `/content/mysite/en/page`): resolved against the last full
+  URL pasted into the field during this session. If no URL has been pasted
+  yet, an error is shown.
+
+In both cases, clicking a shortcut copies the resulting URL to the clipboard
+instead of opening it, and the popup shows a "Copied to clipboard" message.
+Only the shortcuts that apply to the resolved URL are shown; "Full Screen
+Dialog" never applies, since it depends on the live editor page.
+
 ## Development
 
 ### Prerequisites
@@ -49,6 +67,10 @@ This will:
 3. Click on any shortcut button in the popup drawer
 4. The shortcut will execute in the current tab
 
+Alternatively, paste a full AEM URL (or, after pasting one, a bare path) into
+the override field at the bottom of the popup; shortcut clicks then copy the
+resulting URL to the clipboard instead.
+
 ## Project Structure
 
 ```
@@ -60,7 +82,7 @@ src/
     preview.js        # Preview shortcut
     sites.js          # Sites shortcut
     properties.js     # Properties shortcut
-    common/           # Shared utilities and constants
+    common/           # Shared utilities, constants, and shortcut URL builder
   popup/
     popup.html        # Extension popup UI
     popup.css         # Popup styles

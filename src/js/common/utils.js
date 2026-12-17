@@ -14,11 +14,22 @@ import {
   JCR_CONTENT_NAMESPACE_MANGLING
 } from './constants'
 
-export const locateResource = function () {
+/**
+ * `loc` defaults to the current page's `window.location`. When callers pass
+ * an explicit `loc` (e.g. a parsed `URL` from a pasted override value in the
+ * extension popup), there is no corresponding DOM to inspect, so DOM-backed
+ * lookups like `checkedResource()` are skipped.
+ */
+function isLiveLocation (loc) {
+  return typeof window !== 'undefined' && loc === window.location
+}
 
-  const location = window.location.pathname
-  const hash = window.location.hash
-  const search = window.location.search
+export const locateResource = function (loc = (typeof window !== 'undefined' ? window.location : undefined)) {
+
+  const location = loc.pathname
+  const hash = loc.hash
+  const search = loc.search
+  const live = isLiveLocation(loc)
 
   if (location === CRXDE_PATH || location.startsWith(REPOBROWSER_PATH)) {
     return stripHtmlAndSelectors(hash.replace('#', '').replace(/\?.*$/, '').replace(new RegExp('/' + encodeURIComponent(JCR_CONTENT) + '.*$'), ''))
@@ -31,14 +42,14 @@ export const locateResource = function () {
     const afterDialog = location.substring(dialogIndex + DIALOG_PATH.length)
     return stripHtmlAndSelectors(extractPageResource(afterDialog))
   } else if (location.startsWith(SITES_PATH)) {
-    let resource = checkedResource()
+    let resource = live ? checkedResource() : false
     return resource ? stripHtmlAndSelectors(resource) : stripHtmlAndSelectors(location.replace(SITES_PATH, ''))
   } else if (location.startsWith(EDITOR_PATH)) {
     return stripHtmlAndSelectors(location.replace(EDITOR_PATH, ''))
   } else if (location.startsWith(ASSETDETAILS_PATH)) {
     return location.replace(ASSETDETAILS_PATH, '')
   } else if (location.startsWith(ASSETS_PATH)) {
-    let resource = checkedResource()
+    let resource = live ? checkedResource() : false
     return resource ? stripHtmlAndSelectors(resource) : stripHtmlAndSelectors(location.replace(ASSETS_PATH, ''))
   } else if (location.startsWith(CONTENT_PATH) && location !== CONTENT_PATH) {
     return stripHtmlAndSelectors(location)
@@ -46,8 +57,8 @@ export const locateResource = function () {
   return false
 }
 
-export const locateFullResource = function () {
-  const location = window.location.pathname
+export const locateFullResource = function (loc = (typeof window !== 'undefined' ? window.location : undefined)) {
+  const location = loc.pathname
 
   if (location.includes(DIALOG_PATH)) {
     const dialogIndex = location.indexOf(DIALOG_PATH)
@@ -55,14 +66,14 @@ export const locateFullResource = function () {
     return stripHtmlAndSelectors(afterDialog)
   }
 
-  if (location.startsWith(EDITOR_PATH)) {
+  if (location.startsWith(EDITOR_PATH) && isLiveLocation(loc)) {
     const dialogResource = locateOpenDialogResource()
     if (dialogResource) {
       return dialogResource
     }
   }
 
-  return locateResource()
+  return locateResource(loc)
 }
 
 /**
@@ -115,14 +126,30 @@ function extractActionResource(action) {
   return path.substring(contentIndex).replace("\/_jcr_content/g", "/jcr%3Acontent/")
 }
 
-export const requirePort = function (requiredPort) {
-  let port = window.location.port
+export const requirePort = function (requiredPort, loc = (typeof window !== 'undefined' ? window.location : undefined)) {
+  let port = loc.port
   if (requiredPort && port !== requiredPort) {
     let fragment = requiredPort.length ? ":" + requiredPort : ""
-    return window.location.protocol + "//" + window.location.hostname + fragment
+    return loc.protocol + "//" + loc.hostname + fragment
   } else {
     return ''
   }
+}
+
+/**
+ * Like `requirePort`, but always returns a full origin (protocol + host +
+ * optional port override), regardless of whether `requiredPort` matches the
+ * port already present on `loc`. Used to build absolute URLs - e.g. when
+ * copying a shortcut URL to the clipboard instead of opening it in the
+ * current tab, where there is no "current page" to resolve a relative URL
+ * against.
+ */
+export const originFor = function (loc, requiredPort) {
+  if (requiredPort && loc.port !== requiredPort) {
+    let fragment = requiredPort.length ? ":" + requiredPort : ""
+    return loc.protocol + "//" + loc.hostname + fragment
+  }
+  return loc.origin
 }
 
 export const stripJcrContentPath = function (path) {
