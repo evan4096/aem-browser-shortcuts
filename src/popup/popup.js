@@ -1,20 +1,35 @@
+import { buildShortcutUrl } from '../js/common/shortcuts';
+import {
+  CRXDE_PATH,
+  REPOBROWSER_PATH,
+  EDITOR_PATH,
+  ASSETDETAILS_PATH,
+  METADATA_PATH,
+  PROPERTIES_PATH,
+  SITES_PATH,
+  ASSETS_PATH,
+  CONTENT_PATH,
+  DIALOG_PATH
+} from '../js/common/constants';
 
 // Get all shortcut buttons
 const shortcutButtons = document.querySelectorAll('.shortcut-btn');
 const shortcutsList = document.getElementById('shortcutsList');
 const statusEl = document.getElementById('status');
+const overrideInput = document.getElementById('overrideInput');
 
-const CRXDE_PATH = "/crx/de/index.jsp";
-const REPOBROWSER_PATH = "/libs/granite/repobrowser/";
-const EDITOR_PATH = "/editor.html";
-const ASSETDETAILS_PATH = "/assetdetails.html";
-const METADATA_PATH = "/mnt/overlay/dam/gui/content/assets/metadataeditor.external.html";
-const PROPERTIES_PATH = "/mnt/overlay/wcm/core/content/sites/properties.html";
-const SITES_PATH = "/sites.html";
-const ASSETS_PATH = "/assets.html";
-const CONTENT_PATH = "/content";
-const DIALOG_PATH = "/_cq_dialog.html";
-const CRXDE_PORT = "8443";
+const OVERRIDE_INPUT_DEBOUNCE_MS = 200;
+
+// `overrideState.mode` is one of:
+//  - 'none': the override field is empty; buttons act on the active tab.
+//  - 'override': the field holds a resolved URL; buttons copy to clipboard.
+//  - 'error': the field holds something that could not be resolved.
+let overrideState = { mode: 'none' };
+
+// The last full URL pasted into the override field, remembered for the
+// current browser session so that a bare path pasted afterwards can be
+// resolved against it.
+let lastOverrideBase = null;
 
 // Show status message
 function showStatus(message, type = '', { persist = false } = {}) {
@@ -51,12 +66,68 @@ function isAuthorUrl(urlString) {
   return false;
 }
 
+// Resolve the override field's value into either a usable URL, or an error
+// to display. A full `http(s)://` URL becomes the new remembered base for
+// later paths; a bare path (starting with `/`) is resolved against the
+// previously remembered base, if any.
+async function resolveOverrideValue(value) {
+  if (/^https?:\/\//i.test(value)) {
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch (error) {
+      return { mode: 'error', message: 'Enter a valid URL' };
+    }
+
+    lastOverrideBase = parsed.href;
+    try {
+      await chrome.storage?.session?.set({ lastOverrideUrl: parsed.href });
+    } catch (error) {
+      // chrome.storage.session may be unavailable; remembering it only for
+      // the life of this popup instance is an acceptable fallback.
+    }
+
+    return { mode: 'override', url: parsed };
+  }
+
+  if (value.startsWith('/')) {
+    if (!lastOverrideBase) {
+      return { mode: 'error', message: 'Paste a full URL first' };
+    }
+    try {
+      const parsed = new URL(value, lastOverrideBase);
+      return { mode: 'override', url: parsed };
+    } catch (error) {
+      return { mode: 'error', message: 'Enter a valid path' };
+    }
+  }
+
+  return { mode: 'error', message: 'Enter a full URL, or a path starting with /' };
+}
+
+// Copy a shortcut's resulting URL to the clipboard instead of opening it.
+async function copyShortcutUrl(shortcutName, overrideUrl) {
+  try {
+    const url = buildShortcutUrl(shortcutName, { loc: overrideUrl, absolute: true });
+    if (!url) {
+      showStatus('Shortcut does not apply to that URL', 'error');
+      return;
+    }
+
+    await navigator.clipboard.writeText(url);
+    showStatus('Copied to clipboard', 'success');
+  } catch (error) {
+    console.error('Error copying shortcut URL:', error);
+    showStatus('Error: ' + error.message, 'error');
+  }
+}
+
 // Execute shortcut code in the active tab
 async function executeShortcut(shortcutName) {
   try {
     // Get the active tab
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-    
+
     if (!tab) {
       showStatus('No active tab found', 'error');
       return;
@@ -75,7 +146,7 @@ async function executeShortcut(shortcutName) {
     });
 
     showStatus('Shortcut executed', 'success');
-    
+
     // Close popup after a short delay
     setTimeout(() => {
       window.close();
@@ -86,7 +157,33 @@ async function executeShortcut(shortcutName) {
   }
 }
 
-async function initPopup() {
+// Show/hide shortcut buttons based on which ones apply to the resolved
+// override URL, and leave the popup open so multiple shortcuts can be
+// copied in a row.
+function refreshForOverride(url) {
+  shortcutsList?.classList.remove('is-hidden');
+  showStatus('', '');
+
+  shortcutButtons.forEach(button => {
+    const name = button.getAttribute('data-shortcut');
+    if (name === 'fullscreendialog') {
+      // Depends entirely on the live editor DOM; never applies to a bare URL.
+      button.style.display = 'none';
+      return;
+    }
+    const resultUrl = buildShortcutUrl(name, { loc: url, absolute: true });
+    button.style.display = resultUrl ? 'block' : 'none';
+  });
+}
+
+// Show/hide shortcut buttons based on the active tab's current page. This is
+// the original (pre-override) behavior.
+async function refreshForTab() {
+  // Clear any button visibility left over from a previous override render.
+  shortcutButtons.forEach(button => {
+    button.style.display = '';
+  });
+
   try {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     const isAuthorPage = isAuthorUrl(tab?.url);
@@ -96,6 +193,9 @@ async function initPopup() {
       showStatus('Open an AEM author page to use shortcuts.', 'info', { persist: true });
       return;
     }
+
+    shortcutsList?.classList.remove('is-hidden');
+    showStatus('', '');
 
     const url = new URL(tab.url);
     const resourceType = url.searchParams.get("resourceType");
@@ -175,18 +275,66 @@ async function initPopup() {
         }
       }
     }
-
-    // Add click handlers to all buttons
-    shortcutButtons.forEach(button => {
-      button.addEventListener('click', () => {
-        const shortcutName = button.getAttribute('data-shortcut');
-        executeShortcut(shortcutName);
-      });
-    });
   } catch (error) {
     shortcutsList?.classList.add('is-hidden');
     showStatus('Unable to detect the current page.', 'error', { persist: true });
   }
+}
+
+let overrideInputTimer = null;
+
+function handleOverrideInput() {
+  clearTimeout(overrideInputTimer);
+  overrideInputTimer = setTimeout(async () => {
+    const value = overrideInput.value.trim();
+
+    if (!value) {
+      overrideState = { mode: 'none' };
+      overrideInput.classList.remove('has-error');
+      await refreshForTab();
+      return;
+    }
+
+    const resolved = await resolveOverrideValue(value);
+    overrideState = resolved;
+
+    if (resolved.mode === 'error') {
+      overrideInput.classList.add('has-error');
+      shortcutsList?.classList.add('is-hidden');
+      showStatus(resolved.message, 'error', { persist: true });
+      return;
+    }
+
+    overrideInput.classList.remove('has-error');
+    refreshForOverride(resolved.url);
+  }, OVERRIDE_INPUT_DEBOUNCE_MS);
+}
+
+async function initPopup() {
+  try {
+    const stored = await chrome.storage?.session?.get('lastOverrideUrl');
+    lastOverrideBase = stored?.lastOverrideUrl || null;
+  } catch (error) {
+    lastOverrideBase = null;
+  }
+
+  overrideInput?.addEventListener('input', handleOverrideInput);
+
+  // Add click handlers to all buttons. The override field's current state
+  // (read at click time) decides whether a click copies a URL or executes
+  // the shortcut in the active tab.
+  shortcutButtons.forEach(button => {
+    button.addEventListener('click', () => {
+      const shortcutName = button.getAttribute('data-shortcut');
+      if (overrideState.mode === 'override') {
+        copyShortcutUrl(shortcutName, overrideState.url);
+      } else {
+        executeShortcut(shortcutName);
+      }
+    });
+  });
+
+  await refreshForTab();
 }
 
 initPopup();
